@@ -1,6 +1,6 @@
 [package]
 name = "lexmd"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Conversor masivo de libros jurídicos en PDF a Markdown, con OCR, reconstrucción documental y verificación opcional por IA."
@@ -37,6 +37,10 @@ rayon = "1.10"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Motor de conversión estilo Microsoft MarkItDown (Word, PowerPoint, Excel, HTML, EPUB…).
+markitdown-core = "0.2"
+# Lectura de .zip (lotes de expedientes que llegan comprimidos).
+zip = { version = "9", default-features = false, features = ["deflate"] }
 eframe = { version = "0.32", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 ureq = { version = "2.12", optional = true, default-features = false, features = ["json", "tls"] }

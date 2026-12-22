@@ -65,22 +65,34 @@ impl Default for Options {
     }
 }
 
-/// Un PDF a procesar y el Markdown que le corresponde.
-pub fn output_md_path(pdf: &std::path::Path, out_dir: &std::path::Path) -> PathBuf {
-    let stem = pdf
+/// Nombre del archivo sin extensión, saneado para usarlo como nombre de salida.
+pub fn stem_de(path: &std::path::Path) -> String {
+    let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "documento".to_string());
-    out_dir.join(format!("{stem}.md"))
+    stem.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-")
 }
 
-/// Metadatos que acompañan a cada `.md` (útil para auditoría del lote).
-pub fn output_meta_path(md: &std::path::Path) -> PathBuf {
-    let name = md
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "documento.md".to_string());
-    md.with_file_name(format!("{name}.lexmd.json"))
+/// Carpeta donde van los `.md` (lo que el usuario necesita).
+pub fn md_dir(out_dir: &std::path::Path) -> PathBuf {
+    out_dir.join("md")
+}
+
+/// Carpeta donde van los metadatos `.json` del lote (auditoría, no se mezclan
+/// con los Markdown).
+pub fn json_dir(out_dir: &std::path::Path) -> PathBuf {
+    out_dir.join("json")
+}
+
+/// Markdown que le corresponde a un documento.
+pub fn output_md_path(doc: &std::path::Path, out_dir: &std::path::Path) -> PathBuf {
+    md_dir(out_dir).join(format!("{}.md", stem_de(doc)))
+}
+
+/// Metadatos que acompañan a cada `.md`, en su propia carpeta.
+pub fn output_meta_path(doc: &std::path::Path, out_dir: &std::path::Path) -> PathBuf {
+    json_dir(out_dir).join(format!("{}.lexmd.json", stem_de(doc)))
 }
 
 #[cfg(test)]
@@ -96,14 +108,26 @@ mod tests {
     }
 
     #[test]
-    fn rutas_de_salida() {
+    fn rutas_de_salida_separan_md_y_json() {
         let pdf = std::path::Path::new("/libros/Codigo Civil 2026.pdf");
         let out = std::path::Path::new("/tmp/salida");
-        let md = output_md_path(pdf, out);
-        assert_eq!(md, std::path::Path::new("/tmp/salida/Codigo Civil 2026.md"));
         assert_eq!(
-            output_meta_path(&md),
-            std::path::Path::new("/tmp/salida/Codigo Civil 2026.md.lexmd.json")
+            output_md_path(pdf, out),
+            std::path::Path::new("/tmp/salida/md/Codigo Civil 2026.md")
+        );
+        assert_eq!(
+            output_meta_path(pdf, out),
+            std::path::Path::new("/tmp/salida/json/Codigo Civil 2026.lexmd.json")
+        );
+    }
+
+    #[test]
+    fn sanea_el_nombre_de_salida() {
+        let raro = std::path::Path::new("/libros/Recurso: 123/2026?.pdf");
+        assert_eq!(stem_de(raro), "2026-");
+        assert_eq!(
+            stem_de(std::path::Path::new("/x/caso 02-2026.docx")),
+            "caso 02-2026"
         );
     }
 }

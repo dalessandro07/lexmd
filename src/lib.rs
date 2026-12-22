@@ -10,5 +10,8 @@ pub mod extract;
 #[cfg(feature = "gui")]
 pub mod gui;
 pub mod markdown;
+pub mod markitdown;
 pub mod ocr;
+pub mod ocr_setup;
+pub mod paquete;
 pub mod pipeline;

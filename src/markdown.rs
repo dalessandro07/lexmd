@@ -247,6 +247,12 @@ pub fn build_markdown(title: &str, pages: &[Page], opts: &Options) -> String {
     out.push_str(&format!("# {title}\n\n"));
 
     for page in pages {
+        // Un comentario HTML necesita su propia línea en blanco para no quedar
+        // pegado al párrafo anterior (si no, el Markdown lo absorbe).
+        if !out.ends_with("\n\n") {
+            out.truncate(out.trim_end().len());
+            out.push_str("\n\n");
+        }
         if opts.page_markers {
             out.push_str(&format!("<!-- pág. {} -->\n\n", page.number));
         }
@@ -255,6 +261,9 @@ pub fn build_markdown(title: &str, pages: &[Page], opts: &Options) -> String {
             continue;
         }
         out.push_str(&body);
+        if !body.ends_with('\n') {
+            out.push('\n');
+        }
         out.push('\n');
     }
 

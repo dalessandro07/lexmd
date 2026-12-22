@@ -1,10 +1,12 @@
 //! lexmd — conversor de libros jurídicos en PDF a Markdown.
 //!
 //! Uso rápido:
-//!   lexmd convert libro.pdf                    -> ./markdown/libro.md
-//!   lexmd convert ./libros -o ./markdown       -> un .md por PDF
-//!   lexmd inspect libro.pdf                    -> diagnóstico de páginas
-//!   lexmd                                      -> interfaz gráfica
+//!   lexmd convert libro.pdf            -> ./lexmd/md/libro.md (+ ./lexmd/json/)
+//!   lexmd convert ./libros -o ./salida -> un .md por documento
+//!   lexmd convert lote.zip             -> descomprime y convierte lo que trae
+//!   lexmd inspect libro.pdf            -> diagnóstico de páginas
+//!   lexmd ocr                          -> estado del motor OCR (lo instala si falta)
+//!   lexmd                              -> interfaz gráfica
 //!
 //! Variables de entorno:
 //!   LEXMD_AI_URL / LEXMD_AI_KEY / LEXMD_AI_MODEL  para la verificación con IA.
@@ -29,11 +31,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Convierte un PDF o todos los PDF de una carpeta a Markdown
+    /// Convierte un PDF, un documento de Office, una carpeta o un .zip a Markdown
     Convert {
-        /// Archivo PDF o carpeta con PDFs
+        /// Archivo (pdf, docx, xlsx, pptx, html, epub, zip…) o carpeta
         input: PathBuf,
-        /// Carpeta de salida (por defecto: <carpeta del PDF>/markdown)
+        /// Carpeta de salida; dentro se crean md/ y json/ (por defecto: <carpeta del input>/lexmd)
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// auto | off | force
@@ -57,6 +59,12 @@ enum Cmd {
     },
     /// Diagnóstico: páginas totales, con texto y cuántas pedirían OCR
     Inspect { input: PathBuf },
+    /// Estado del motor OCR; lo instala (Tesseract + datos de idioma) si falta
+    Ocr {
+        /// Idioma requerido: spa, spa+eng…
+        #[arg(long, default_value = "spa")]
+        lang: String,
+    },
     /// Muestra el texto crudo que extrae cada página (depuración de la reconstrucción)
     Dump {
         input: PathBuf,
@@ -128,10 +136,11 @@ fn run(cli: Cli) -> Result<()> {
             let ia: usize = reports.iter().map(|r| r.ai_lines_fixed).sum();
 
             println!();
+            println!("Convertidos: {} archivo(s)", reports.len());
+            println!("  Markdown: {}", lexmd::config::md_dir(&out_dir).display());
             println!(
-                "Convertidos: {} archivo(s) -> {}",
-                reports.len(),
-                out_dir.display()
+                "  Metadatos: {}",
+                lexmd::config::json_dir(&out_dir).display()
             );
             println!(
                 "Páginas: {paginas} | por OCR: {con_ocr} | enderezadas: {giradas} | caracteres: {chars}"
@@ -145,11 +154,14 @@ fn run(cli: Cli) -> Result<()> {
                     println!("  aviso {}: {}", short_name(&r.pdf), r.notes.join("; "));
                 }
                 if verbose {
+                    let motor = if r.pages == 0 {
+                        "MarkItDown".to_string()
+                    } else {
+                        format!("{} pág, ocr {}", r.pages, r.ocr_pages)
+                    };
                     println!(
-                        "  {} | {} pág | ocr {} | {:.2} s -> {}",
+                        "  {} | {motor} | {:.2} s -> {}",
                         short_name(&r.pdf),
-                        r.pages,
-                        r.ocr_pages,
                         r.seconds,
                         r.markdown
                     );
@@ -173,16 +185,61 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Some(Cmd::Ocr { lang }) => {
+            for aviso in lexmd::ocr_setup::preparar(&lang) {
+                println!("{aviso}");
+            }
+            let est = lexmd::ocr_setup::estado();
+            match (&est.binario, &est.version) {
+                (Some(b), v) => println!(
+                    "tesseract: {} ({})",
+                    b.display(),
+                    v.clone().unwrap_or_else(|| "versión desconocida".into())
+                ),
+                (None, _) => println!("tesseract: NO disponible"),
+            }
+            println!(
+                "idiomas: {} | datos propios: {}",
+                if est.idiomas.is_empty() {
+                    "(ninguno)".to_string()
+                } else {
+                    est.idiomas.join(", ")
+                },
+                est.tessdata_propio
+                    .as_ref()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default()
+            );
+            println!(
+                "¿puede OCR en «{lang}»?: {}",
+                if est.tiene_idioma(&lang) { "sí" } else { "no" }
+            );
+            Ok(())
+        }
         Some(Cmd::Inspect { input }) => {
             let archivos: Vec<PathBuf> = if input.is_dir() {
-                pipeline::list_pdfs(&input)?
+                pipeline::list_soportados(&input)?
             } else {
                 vec![input.clone()]
             };
             if archivos.is_empty() {
-                return Err(anyhow!("no hay archivos PDF en {}", input.display()));
+                return Err(anyhow!(
+                    "no hay documentos admitidos en {}",
+                    input.display()
+                ));
             }
             for pdf in archivos {
+                if !pdf
+                    .extension()
+                    .map(|e| e.to_string_lossy().eq_ignore_ascii_case("pdf"))
+                    .unwrap_or(false)
+                {
+                    println!(
+                        "{} | se convierte con MarkItDown",
+                        short_name(&pdf.display().to_string())
+                    );
+                    continue;
+                }
                 let textos = lexmd::extract::extract_pages(&pdf)?;
                 let con_texto = textos
                     .iter()
@@ -199,14 +256,19 @@ fn run(cli: Cli) -> Result<()> {
                     chars
                 );
             }
+            let est = lexmd::ocr_setup::estado();
             println!(
                 "tesseract: {}",
-                if ocr::tesseract_available() {
-                    "disponible"
-                } else {
-                    "NO encontrado"
+                match (&est.binario, &est.version) {
+                    (Some(b), v) => format!(
+                        "disponible ({}, {})",
+                        b.display(),
+                        v.clone().unwrap_or_default()
+                    ),
+                    _ => "no encontrado (se instala solo al convertir: `lexmd ocr`)".to_string(),
                 }
             );
+            let _ = ocr::tesseract_available();
             Ok(())
         }
     }
@@ -226,14 +288,13 @@ fn abrir_gui() -> Result<()> {
 }
 
 fn default_out_dir(input: &std::path::Path) -> PathBuf {
-    if input.is_file() {
-        input
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("markdown")
+    // Los .md y los .json van en carpetas separadas dentro de la salida.
+    let base = if input.is_file() {
+        input.parent().unwrap_or_else(|| std::path::Path::new("."))
     } else {
-        input.join("markdown")
-    }
+        input
+    };
+    base.join("lexmd")
 }
 
 fn short_name(path: &str) -> String {

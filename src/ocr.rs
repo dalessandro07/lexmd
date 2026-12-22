@@ -26,22 +26,25 @@ pub struct OcrOutcome {
     pub rotated: u32,
 }
 
-/// ¿Está Tesseract disponible y con qué idiomas?
+/// ¿Está Tesseract disponible en este equipo?
 pub fn tesseract_available() -> bool {
-    Command::new("tesseract")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    crate::ocr_setup::estado().disponible()
+}
+
+/// Ejecutable de Tesseract y argumentos comunes (datos de idioma de la app).
+fn motor(lang: &str) -> Result<(std::path::PathBuf, Vec<String>)> {
+    let bin = crate::ocr_setup::binario().ok_or_else(|| {
+        anyhow!(
+            "no se encontró el ejecutable `tesseract`; la app intenta instalarlo al convertir (o use --ocr off)"
+        )
+    })?;
+    let extra = crate::ocr_setup::args_tessdata(lang);
+    Ok((bin, extra))
 }
 
 /// Reconoce el texto de la página `page_no` (1-based) del documento.
 pub fn ocr_page(doc: &Document, page_no: u32, lang: &str) -> Result<OcrOutcome> {
-    if !tesseract_available() {
-        return Err(anyhow!(
-            "no se encontró el ejecutable `tesseract`; instálelo (paquete tesseract-ocr y tesseract-ocr-spa) o use --ocr off"
-        ));
-    }
+    let (bin, extra) = motor(lang)?;
     let page_id: ObjectId = *doc
         .get_pages()
         .get(&page_no)
@@ -80,7 +83,7 @@ pub fn ocr_page(doc: &Document, page_no: u32, lang: &str) -> Result<OcrOutcome> 
         .context("no se pudo escribir la imagen temporal")?;
 
     // 1) ¿Está girada la página?
-    let rotated = detect_rotation(&raw_png).unwrap_or(0);
+    let rotated = detect_rotation_con(&raw_png, &bin, &extra).unwrap_or(0);
     let rotada_png = if rotated != 0 {
         let fixed = rotate_image(&img, rotated);
         let path = tmp_dir.join(format!("{stamp}-rot.png"));
@@ -93,7 +96,7 @@ pub fn ocr_page(doc: &Document, page_no: u32, lang: &str) -> Result<OcrOutcome> 
     };
 
     // 2) OCR
-    let text = run_tesseract(&rotada_png, lang)?;
+    let text = run_tesseract(&rotada_png, lang, &bin, &extra)?;
 
     let _ = std::fs::remove_file(&raw_png);
     if rotada_png != raw_png {
@@ -103,8 +106,9 @@ pub fn ocr_page(doc: &Document, page_no: u32, lang: &str) -> Result<OcrOutcome> 
 }
 
 /// Ejecuta Tesseract sobre una imagen y devuelve el texto.
-fn run_tesseract(img: &Path, lang: &str) -> Result<String> {
-    let out = Command::new("tesseract")
+fn run_tesseract(img: &Path, lang: &str, bin: &Path, extra: &[String]) -> Result<String> {
+    let out = Command::new(bin)
+        .args(extra)
         .arg(img)
         .arg("stdout")
         .arg("-l")
@@ -123,7 +127,13 @@ fn run_tesseract(img: &Path, lang: &str) -> Result<String> {
 /// Consulta el detector de orientación de Tesseract (OSD).
 /// Devuelve los grados que hay que girar (0/90/180/270) o `None` si no aplica.
 pub fn detect_rotation(img: &Path) -> Option<u32> {
-    let out = Command::new("tesseract")
+    let (bin, extra) = motor("osd").ok()?;
+    detect_rotation_con(img, &bin, &extra)
+}
+
+fn detect_rotation_con(img: &Path, bin: &Path, extra: &[String]) -> Option<u32> {
+    let out = Command::new(bin)
+        .args(extra)
         .arg(img)
         .arg("stdout")
         .arg("--psm")

@@ -42,8 +42,14 @@ fn convierte_un_pdf_con_texto() {
     // El artículo 43 viene cortado con guion en el PDF: debe quedar unido.
     assert!(md.contains("manera"), "{md}");
     assert!(!md.contains("mane-"), "{md}");
-    // Metadatos junto al markdown
-    let meta = std::fs::read_to_string(format!("{}.lexmd.json", rep.markdown)).expect("metadatos");
+    // Metadatos en su propia carpeta (json/), separados de los .md
+    assert!(
+        rep.markdown.replace('\\', "/").contains("/md/"),
+        "{}",
+        rep.markdown
+    );
+    let meta = std::fs::read_to_string(out.join("json").join("codigo_civil.lexmd.json"))
+        .expect("metadatos");
     assert!(meta.contains("\"pages\": 3"), "{meta}");
 
     let _ = std::fs::remove_dir_all(&out);
@@ -115,4 +121,97 @@ fn convierte_una_carpeta_en_paralelo() {
         assert!(std::path::Path::new(&r.markdown).exists(), "{}", r.markdown);
     }
     let _ = std::fs::remove_dir_all(&out);
+}
+#[test]
+fn descomprime_un_zip_y_convierte_su_contenido() {
+    // Un zip con un PDF con texto y un CSV: el PDF va por el motor propio y el
+    // CSV por MarkItDown; los .md salen con la estructura del zip.
+    let base = dir_salida("zip");
+    let zip_path = base.join("lote.zip");
+    {
+        let f = std::fs::File::create(&zip_path).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        let o = zip::write::SimpleFileOptions::default();
+        let pdf = std::fs::read(fixture("codigo_civil.pdf")).unwrap();
+        w.start_file("expediente/demanda.pdf", o).unwrap();
+        std::io::Write::write_all(&mut w, &pdf).unwrap();
+        w.start_file("pagos.csv", o).unwrap();
+        std::io::Write::write_all(&mut w, b"codigo,monto\n001,100\n").unwrap();
+        w.start_file("__MACOSX/._basura", o).unwrap();
+        std::io::Write::write_all(&mut w, b"x").unwrap();
+        w.finish().unwrap();
+    }
+
+    let out = base.join("salida");
+    let opts = Options {
+        ocr: OcrMode::Off,
+        ..Default::default()
+    };
+    let reports = pipeline::convert_input(&zip_path, &out, &opts, None).expect("zip");
+    let mut nombres: Vec<String> = reports
+        .iter()
+        .map(|r| {
+            std::path::Path::new(&r.markdown)
+                .strip_prefix(out.join("md"))
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    nombres.sort();
+    assert_eq!(nombres, vec!["expediente/demanda.md", "pagos.md"]);
+    let csv_md = std::fs::read_to_string(out.join("md").join("pagos.md")).unwrap();
+    assert!(csv_md.contains("monto"), "{csv_md}");
+    let pdf_md =
+        std::fs::read_to_string(out.join("md").join("expediente").join("demanda.md")).unwrap();
+    assert!(pdf_md.contains("Artículo 1969"), "{pdf_md}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn convierte_un_documento_de_oficina_con_markitdown() {
+    // Un .html y un .docx mínimo (paquete Office real) por MarkItDown.
+    let base = dir_salida("oficina");
+    let html = base.join("acta.html");
+    std::fs::write(
+        &html,
+        "<html><body><h1>Acta de audiencia</h1><p>Se deja constancia.</p></body></html>",
+    )
+    .unwrap();
+
+    let docx = base.join("escrito.docx");
+    {
+        let f = std::fs::File::create(&docx).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("[Content_Types].xml", o).unwrap();
+        std::io::Write::write_all(
+            &mut w,
+            br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        )
+        .unwrap();
+        w.start_file("word/document.xml", o).unwrap();
+        std::io::Write::write_all(
+            &mut w,
+            br#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>PRIMERO. Se presenta el escrito.</w:t></w:r></w:p></w:body></w:document>"#,
+        )
+        .unwrap();
+        w.finish().unwrap();
+    }
+
+    let out = base.join("salida");
+    let reports = pipeline::convert_input(&base, &out, &Options::default(), None).expect("lote");
+    assert_eq!(
+        reports.len(),
+        2,
+        "{:?}",
+        reports.iter().map(|r| &r.pdf).collect::<Vec<_>>()
+    );
+    let acta = std::fs::read_to_string(out.join("md").join("acta.md")).unwrap();
+    assert!(acta.contains("Acta de audiencia"), "{acta}");
+    let escrito = std::fs::read_to_string(out.join("md").join("escrito.md")).unwrap();
+    assert!(escrito.contains("PRIMERO"), "{escrito}");
+
+    let _ = std::fs::remove_dir_all(&base);
 }

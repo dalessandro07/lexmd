@@ -73,6 +73,8 @@ pub struct LexmdApp {
     marcadores: bool,
     logo: Option<egui::TextureHandle>,
     estado: Arc<Mutex<Estado>>,
+    /// (instalación en curso, último mensaje) del motor OCR.
+    ocr_estado: Arc<Mutex<(bool, Option<String>)>>,
     /// Convertir apenas se abre la ventana (argumento `--convertir`).
     auto_iniciar: bool,
 }
@@ -104,6 +106,7 @@ impl LexmdApp {
             marcadores: true,
             logo: cargar_logo(&cc.egui_ctx),
             estado: Arc::new(Mutex::new(Estado::nuevo())),
+            ocr_estado: Arc::new(Mutex::new((false, None))),
             auto_iniciar,
         }
     }
@@ -122,14 +125,15 @@ impl LexmdApp {
         if !salida.is_empty() {
             return PathBuf::from(salida);
         }
-        if input.is_file() {
+        let base = if input.is_file() {
             input
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new("."))
-                .join("markdown")
+                .to_path_buf()
         } else {
-            input.join("markdown")
-        }
+            input.to_path_buf()
+        };
+        base.join("lexmd")
     }
 
     fn lanzar(&mut self) {
@@ -351,7 +355,8 @@ impl eframe::App for LexmdApp {
                 });
             });
 
-        if corriendo {
+        let instalando = self.ocr_estado.lock().map(|g| g.0).unwrap_or(false);
+        if corriendo || instalando {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
     }
@@ -431,9 +436,9 @@ impl LexmdApp {
                     ui.vertical_centered(|ui| {
                         ui.label(
                             RichText::new(if arrastrando {
-                                "Suelta el PDF o la carpeta aquí"
+                                "Suelta el archivo, el .zip o la carpeta aquí"
                             } else {
-                                "Arrastra un PDF o una carpeta de PDFs"
+                                "Arrastra un PDF, un Word/Excel o un .zip"
                             })
                             .size(14.0)
                             .color(TINTA)
@@ -449,9 +454,18 @@ impl LexmdApp {
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if boton_secundario(ui, "Elegir PDF…").clicked() {
+                if boton_secundario(ui, "Elegir archivo…").clicked() {
                     if let Some(f) = rfd::FileDialog::new()
-                        .add_filter("Documentos PDF", &["pdf"])
+                        .add_filter(
+                            "Documentos",
+                            &[
+                                "pdf", "zip", "docx", "xlsx", "pptx", "html", "epub", "csv", "msg",
+                                "txt",
+                            ],
+                        )
+                        .add_filter("PDF", &["pdf"])
+                        .add_filter("Paquete .zip", &["zip"])
+                        .add_filter("Office", &["docx", "xlsx", "xls", "pptx"])
                         .pick_file()
                     {
                         self.entrada = f.display().to_string();
@@ -471,7 +485,7 @@ impl LexmdApp {
             ui.add(
                 egui::TextEdit::singleline(&mut self.entrada)
                     .desired_width(f32::INFINITY)
-                    .hint_text("…o pega aquí la ruta: C:\\libros\\codigo_civil.pdf")
+                    .hint_text("…o pega aquí la ruta: C:\\libros\\lote.zip")
                     .font(egui::TextStyle::Monospace),
             );
 
@@ -481,7 +495,7 @@ impl LexmdApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.salida)
                         .desired_width(f32::INFINITY)
-                        .hint_text("(opcional) carpeta donde dejar los .md")
+                        .hint_text("(opcional) carpeta de salida: dentro van md/ y json/")
                         .font(egui::TextStyle::Monospace),
                 );
             });
@@ -521,6 +535,8 @@ impl LexmdApp {
                 .color(GRIS_TENUE),
             );
 
+            self.fila_motor_ocr(ui);
+
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.marcadores, "Marcar páginas (<!-- pág. N -->)");
@@ -537,6 +553,70 @@ impl LexmdApp {
                     );
                 }
             });
+        });
+    }
+
+    /// Estado del motor OCR, con botón para instalarlo sin esperar al convertido.
+    fn fila_motor_ocr(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        let est = crate::ocr_setup::estado();
+        let (en_curso, mensaje) = self.ocr_estado.lock().unwrap().clone();
+        ui.horizontal_wrapped(|ui| {
+            if en_curso {
+                ui.spinner();
+                ui.label(
+                    RichText::new("Instalando el motor OCR (Tesseract)…")
+                        .size(12.0)
+                        .color(AMBAR),
+                );
+                return;
+            }
+            if est.disponible() {
+                let idioma_ok = est.tiene_idioma(&self.lang);
+                ui.label(
+                    RichText::new(if idioma_ok {
+                        "Motor OCR listo (Tesseract en el sistema)"
+                    } else {
+                        "Motor OCR instalado; los datos del idioma se descargan al convertir"
+                    })
+                    .size(12.0)
+                    .color(if idioma_ok { VERDE } else { AMBAR }),
+                );
+            } else {
+                ui.label(
+                    RichText::new("Sin motor OCR: se instala solo al convertir")
+                        .size(12.0)
+                        .color(AMBAR),
+                );
+                if boton_secundario(ui, "Instalar ahora").clicked() {
+                    let estado = Arc::clone(&self.ocr_estado);
+                    let lang = self.lang.clone();
+                    {
+                        let mut g = estado.lock().unwrap();
+                        g.0 = true;
+                        g.1 = None;
+                    }
+                    std::thread::spawn(move || {
+                        let avisos = crate::ocr_setup::preparar(&lang);
+                        let est = crate::ocr_setup::estado();
+                        let texto = if est.disponible() {
+                            if avisos.is_empty() {
+                                "Motor OCR listo.".to_string()
+                            } else {
+                                avisos.join(" · ")
+                            }
+                        } else {
+                            avisos.join(" · ")
+                        };
+                        let mut g = estado.lock().unwrap();
+                        g.0 = false;
+                        g.1 = Some(texto);
+                    });
+                }
+            }
+            if let Some(m) = &mensaje {
+                ui.label(RichText::new(m).size(11.5).color(GRIS));
+            }
         });
     }
 
@@ -642,14 +722,18 @@ impl LexmdApp {
             for it in &e.items {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&it.nombre).size(13.0).strong().color(TINTA));
-                    ui.label(
-                        RichText::new(format!(
+                    let detalle = if it.paginas == 0 {
+                        format!(
+                            "· MarkItDown · {:.2} s · {} caracteres",
+                            it.segundos, it.chars
+                        )
+                    } else {
+                        format!(
                             "· {} pág · OCR {} · enderezadas {} · {:.2} s · {} caracteres",
                             it.paginas, it.ocr, it.giradas, it.segundos, it.chars
-                        ))
-                        .size(12.0)
-                        .color(GRIS),
-                    );
+                        )
+                    };
+                    ui.label(RichText::new(detalle).size(12.0).color(GRIS));
                 });
                 ui.label(
                     RichText::new(&it.salida)
@@ -680,7 +764,9 @@ impl LexmdApp {
         drop(e);
 
         if let Some(carpeta) = abrir_carpeta {
-            abrir_en_el_sistema(&carpeta);
+            // Se abre la carpeta de los .md: es lo que el usuario necesita.
+            let md = crate::config::md_dir(std::path::Path::new(&carpeta));
+            abrir_en_el_sistema(&md.display().to_string());
         }
     }
 }
