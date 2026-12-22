@@ -215,3 +215,61 @@ fn convierte_un_documento_de_oficina_con_markitdown() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+#[test]
+fn convierte_toda_la_carpeta_incluidas_las_subcarpetas() {
+    // El caso que reportó un usuario: una carpeta de expedientes con un PDF en la
+    // raíz y el resto dentro de subcarpetas. Antes sólo convertía el de la raíz.
+    let base = dir_salida("carpeta");
+    let out = base.join("salida");
+    std::fs::create_dir_all(base.join("01687-2024/demanda")).unwrap();
+    std::fs::create_dir_all(base.join("00002-2025/anexos")).unwrap();
+    let pdf = std::fs::read(fixture("codigo_civil.pdf")).unwrap();
+    std::fs::write(base.join("indice.pdf"), &pdf).unwrap();
+    std::fs::write(base.join("01687-2024/demanda/escrito.pdf"), &pdf).unwrap();
+    {
+        let f = std::fs::File::create(base.join("00002-2025/anexos/contrato.docx")).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("[Content_Types].xml", o).unwrap();
+        std::io::Write::write_all(&mut w, br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#).unwrap();
+        w.start_file("word/document.xml", o).unwrap();
+        std::io::Write::write_all(&mut w, br#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>CLAUSULA PRIMERA</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
+        w.finish().unwrap();
+    }
+
+    let opts = Options {
+        ocr: OcrMode::Off,
+        ..Default::default()
+    };
+    let reports = pipeline::convert_input(&base, &out, &opts, None).expect("carpeta");
+    let mut nombres: Vec<String> = reports
+        .iter()
+        .map(|r| {
+            std::path::Path::new(&r.markdown)
+                .strip_prefix(out.join("md"))
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    nombres.sort();
+    assert_eq!(
+        nombres,
+        vec![
+            "00002-2025/anexos/contrato.md",
+            "01687-2024/demanda/escrito.md",
+            "indice.md"
+        ]
+    );
+
+    // Y una segunda pasada con la salida dentro de la carpeta no se convierte a sí misma.
+    let otra = pipeline::convert_input(&base, &base.join("lexmd"), &opts, None).expect("2da");
+    assert_eq!(
+        otra.len(),
+        3,
+        "{:?}",
+        otra.iter().map(|r| &r.pdf).collect::<Vec<_>>()
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

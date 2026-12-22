@@ -50,20 +50,17 @@ fn es_pdf(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Lista los documentos soportados de una carpeta (sin recorrer subcarpetas).
+/// Lista los documentos soportados de una carpeta, **incluidas sus subcarpetas**.
+///
+/// Una carpeta de expedientes casi nunca es plana: el PDF de cada caso vive en su
+/// propia subcarpeta. Si no se recorre, la conversión procesa sólo el archivo
+/// suelto de arriba y el resto desaparece sin aviso.
 pub fn list_soportados(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| format!("no se pudo leer la carpeta {}", dir.display()))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && (soportado(p) || paquete::es_zip(p)))
-        .collect();
-    v.sort();
-    Ok(v)
-}
-
-/// Igual que [`list_soportados`] pero recorriendo subcarpetas (para un `.zip`).
-fn list_soportados_recursivo(dir: &Path) -> Vec<PathBuf> {
+    if !dir.exists() {
+        return Err(anyhow!("no existe la carpeta {}", dir.display()));
+    }
+    std::fs::read_dir(dir)
+        .with_context(|| format!("no se pudo leer la carpeta {}", dir.display()))?;
     let mut v = Vec::new();
     let mut pendientes = vec![dir.to_path_buf()];
     while let Some(d) = pendientes.pop() {
@@ -80,7 +77,69 @@ fn list_soportados_recursivo(dir: &Path) -> Vec<PathBuf> {
         }
     }
     v.sort();
-    v
+    Ok(v)
+}
+
+/// Subcarpeta relativa de un archivo dentro de la raíz (vacía si está en la raíz).
+fn relativa_de(archivo: &Path, raiz: &Path) -> PathBuf {
+    archivo
+        .strip_prefix(raiz)
+        .ok()
+        .and_then(|r| r.parent())
+        .map(|r| r.to_path_buf())
+        .unwrap_or_default()
+}
+
+/// Añade a la cola un archivo (o el contenido de un `.zip`), con su subcarpeta.
+fn encolar(
+    entrada: &Path,
+    out_dir: &Path,
+    rel: &Path,
+    out: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    if paquete::es_zip(entrada) {
+        let destino = out_dir.join("extraido").join(stem_de(entrada));
+        let _ = std::fs::remove_dir_all(&destino);
+        paquete::extraer(entrada, &destino)?;
+        for p in list_soportados(&destino)? {
+            out.push((p.clone(), rel.join(relativa_de(&p, &destino))));
+        }
+        return Ok(());
+    }
+    if soportado(entrada) {
+        out.push((entrada.to_path_buf(), rel.to_path_buf()));
+    }
+    Ok(())
+}
+
+/// Recorre una carpeta y sus subcarpetas, saltándose la carpeta de salida.
+fn recorrer(
+    dir: &Path,
+    raiz: &Path,
+    out_dir: &Path,
+    out_canon: Option<&Path>,
+    out: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    for entrada in std::fs::read_dir(dir)
+        .with_context(|| format!("no se pudo leer la carpeta {}", dir.display()))?
+        .flatten()
+    {
+        let p = entrada.path();
+        let es_salida = p.starts_with(out_dir)
+            || out_canon
+                .and_then(|c| std::fs::canonicalize(&p).ok().map(|pc| pc == c))
+                .unwrap_or(false);
+        if es_salida {
+            continue;
+        }
+        if p.is_dir() {
+            recorrer(&p, raiz, out_dir, out_canon, out)?;
+        } else {
+            let rel = relativa_de(&p, raiz);
+            encolar(&p, out_dir, &rel, out)?;
+        }
+    }
+    Ok(())
 }
 
 /// Convierte un PDF a Markdown (capa de texto + OCR cuando hace falta).
@@ -334,35 +393,21 @@ pub fn convert_input(
     let mut trabajos: Vec<(PathBuf, PathBuf)> = Vec::new();
 
     if input.is_dir() {
-        for p in list_soportados(input)? {
-            trabajos.push((p, PathBuf::new()));
-        }
-    } else if paquete::es_zip(input) {
-        let destino = out_dir.join("extraido").join(stem_de(input));
-        let _ = std::fs::remove_dir_all(&destino);
-        let _ = paquete::extraer(input, &destino)?;
-        for p in list_soportados_recursivo(&destino) {
-            let rel = p
-                .strip_prefix(&destino)
-                .ok()
-                .and_then(|r| r.parent())
-                .map(|r| r.to_path_buf())
-                .unwrap_or_default();
-            trabajos.push((p, rel));
-        }
-        if trabajos.is_empty() {
+        let out_canon = std::fs::canonicalize(out_dir).ok();
+        recorrer(input, input, out_dir, out_canon.as_deref(), &mut trabajos)?;
+    } else {
+        encolar(input, out_dir, Path::new(""), &mut trabajos)?;
+        if paquete::es_zip(input) && trabajos.is_empty() {
             return Err(anyhow!(
                 "el zip {} no trae documentos admitidos (pdf, docx, xlsx, pptx, html, epub…)",
                 input.display()
             ));
         }
-    } else {
-        trabajos.push((input.to_path_buf(), PathBuf::new()));
     }
 
     if trabajos.is_empty() {
         return Err(anyhow!(
-            "no hay documentos admitidos en {} (pdf, docx, xlsx, pptx, html, epub o un .zip)",
+            "no hay documentos admitidos en {} ni en sus subcarpetas (pdf, docx, xlsx, pptx, html, epub o un .zip)",
             input.display()
         ));
     }

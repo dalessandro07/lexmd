@@ -139,7 +139,7 @@ impl LexmdApp {
     fn lanzar(&mut self) {
         let Some(input) = self.ruta_entrada() else {
             if let Ok(mut e) = self.estado.lock() {
-                e.error = Some("Elige un archivo PDF o una carpeta para empezar.".to_string());
+                e.error = Some("Elige un documento o una carpeta para empezar.".to_string());
             }
             return;
         };
@@ -438,7 +438,7 @@ impl LexmdApp {
                             RichText::new(if arrastrando {
                                 "Suelta el archivo, el .zip o la carpeta aquí"
                             } else {
-                                "Arrastra un PDF, un Word/Excel o un .zip"
+                                "Arrastra un PDF, un Word/Excel, un .zip o una carpeta"
                             })
                             .size(14.0)
                             .color(TINTA)

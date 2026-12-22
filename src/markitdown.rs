@@ -12,16 +12,30 @@ use markitdown_core::{convert, Options as MdOptions, StreamInfo};
 use std::path::Path;
 
 /// Extensiones que resuelve MarkItDown dentro de lexmd.
+/// `.md` no está en la lista a propósito: ya es Markdown y reconvertirlo sólo
+/// duplica los archivos que la propia app deja en `<salida>/md/`.
 pub const EXTENSIONES: &[&str] = &[
     "docx", "xlsx", "xls", "pptx", "html", "htm", "epub", "msg", "csv", "tsv", "ipynb", "xml",
-    "json", "txt", "md", "rst", "log",
+    "json", "txt", "rst", "log",
 ];
 
 /// ¿Se puede convertir con el motor MarkItDown?
 pub fn soportado(path: &Path) -> bool {
+    if es_metadato_lexmd(path) {
+        return false;
+    }
     extension(path)
         .map(|e| EXTENSIONES.contains(&e.as_str()))
         .unwrap_or(false)
+}
+
+/// `*.lexmd.json`: los metadatos que escribe la app, no un documento de entrada.
+pub fn es_metadato_lexmd(path: &Path) -> bool {
+    let nombre = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    nombre.ends_with(".lexmd.json")
 }
 
 /// Extensión en minúsculas, sin el punto.

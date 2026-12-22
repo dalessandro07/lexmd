@@ -28,6 +28,7 @@ original, con marcadores de página para poder citar, y sin ruido de maquetació
 | Word (`.docx`), Excel (`.xlsx`, `.xls`), PowerPoint (`.pptx`) | [MarkItDown](https://github.com/microsoft/markitdown) en Rust (`markitdown-core`). |
 | `.html`, `.epub`, `.msg` (Outlook), `.csv`, `.xml`, `.json`, `.txt` | MarkItDown en Rust. |
 | `.zip` | Se descomprime y se convierte cada documento de dentro, conservando sus subcarpetas. |
+| Carpeta | Se recorren todas sus subcarpetas y se conserva la misma estructura en `md/` y `json/`. La carpeta de salida no se vuelve a leer, así que se puede repetir sin duplicar nada. |
 
 **El OCR no hay que instalarlo a mano.** Al convertir, lexmd busca Tesseract en el equipo y,
 si falta, lo instala con el gestor de paquetes disponible (`winget` o el instalador oficial en
@@ -102,7 +103,7 @@ terminal con `lexmd` sin argumentos.
 # un PDF -> ./lexmd/md/libro.md (y ./lexmd/json/libro.lexmd.json)
 lexmd convert libro.pdf
 
-# una carpeta entera o un .zip (en paralelo, un hilo por núcleo)
+# una carpeta entera (con sus subcarpetas) o un .zip — en paralelo, un hilo por núcleo
 lexmd convert ./libros -o ./salida
 lexmd convert lote.zip -o ./salida
 
