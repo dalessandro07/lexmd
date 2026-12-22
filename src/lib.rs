@@ -7,6 +7,8 @@
 pub mod ai;
 pub mod config;
 pub mod extract;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod markdown;
 pub mod ocr;
 pub mod pipeline;

@@ -25,12 +25,18 @@ termina con la capa de texto del PDF y lo anota en el reporte.
 
 ## Instalación
 
-### Binario ya compilado
+### Binarios ya compilados
 
-Descargar el ejecutable de la última release para su sistema:
+Cada release trae dos ejecutables por sistema: la **aplicación de escritorio** (la que se
+abre con doble clic, sin ventana de consola) y la **herramienta de línea de comandos**.
 
-- Windows: `lexmd-windows-x86_64.exe`
-- Linux: `lexmd-linux-x86_64`
+| Sistema | Aplicación | Línea de comandos |
+|---|---|---|
+| Windows | `lexmd.exe` | `lexmd-cli.exe` |
+| Linux | `lexmd-app-linux-x86_64` | `lexmd-cli-linux-x86_64` |
+| macOS | `lexmd-app-macos-arm64` | `lexmd-cli-macos-arm64` |
+
+![Ventana de lexmd](docs/captura.png)
 
 Tesseract es opcional pero necesario para OCR:
 
@@ -41,8 +47,8 @@ Tesseract es opcional pero necesario para OCR:
 ### Compilar desde el código
 
 ```bash
-cargo build --release          # binario en target/release/lexmd
-cargo test                     # pruebas unitarias
+cargo build --release   # target/release/lexmd (CLI) y target/release/lexmd-gui (app)
+cargo test              # pruebas unitarias y de integración
 ```
 
 En Linux, para la interfaz gráfica hacen falta las cabeceras de X11/Wayland:
@@ -60,14 +66,18 @@ cargo build --release --no-default-features --features ai
 
 ## Uso
 
-### Interfaz gráfica
+### Aplicación de escritorio
 
-```bash
-lexmd
-```
+Se abre con doble clic en `lexmd.exe` (Windows) o `lexmd-gui` (Linux/macOS), o desde una
+terminal con `lexmd` sin argumentos.
 
-Escribir la ruta del PDF o de la carpeta, elegir el modo de OCR y pulsar **Convertir**.
-La barra de progreso y el registro muestran qué archivo se está procesando.
+- **Arrastra** un PDF o una carpeta de PDFs sobre la ventana, o usa **Elegir PDF…** /
+  **Elegir carpeta…** (selector nativo del sistema).
+- Elige el modo de OCR, el idioma y si quieres los marcadores de página.
+- Pulsa **Convertir a Markdown**: la barra de progreso indica el archivo en curso y al
+  terminar aparece cada `.md` generado con sus cifras y un botón para abrir la carpeta.
+- También se puede abrir con la ruta ya cargada:
+  `lexmd.exe "C:\libros" --convertir` (convierte al abrir).
 
 ### Línea de comandos
 
@@ -136,7 +146,9 @@ si se quiere otro modelo, `LEXMD_AI_MODEL` (por defecto `gpt-4o-mini`).
 
 ```
 src/
+  lib.rs       biblioteca: expone el pipeline y la interfaz
   main.rs      CLI (clap) y despacho
+  bin/lexmd-gui.rs  aplicación de escritorio (sin consola en Windows)
   gui.rs       interfaz gráfica (egui/eframe)
   config.rs    opciones y rutas de salida
   extract.rs   capa de texto del PDF
@@ -144,6 +156,14 @@ src/
   markdown.rs  reconstrucción documental (funciones puras, con pruebas)
   ai.rs        verificación contextual opcional
   pipeline.rs  orquestación y paralelismo
+assets/
+  icon.png     icono de la app (1024 px) — generado por scripts/make_icon.py
+  icon.ico     icono del .exe de Windows (16-256 px)
+build.rs       incrusta icono y datos del ejecutable en Windows
+scripts/
+  make_icon.py      regenera el icono
+  make_fixtures.py  PDFs de prueba (texto y escaneado girado)
+  capture_gui.sh    captura la ventana en un X virtual (revisión de diseño)
 ```
 
 ## Pruebas
@@ -153,13 +173,14 @@ cargo test          # pruebas unitarias (reconstrucción, rutas, OCR)
 cargo clippy -- -D warnings
 ```
 
-## Limitaciones conocidas (v0.1)
+## Limitaciones conocidas (v0.2)
 
 - El OCR trabaja sobre las imágenes incrustadas en el PDF, no sobre un render completo de la
   página: en PDF con texto vectorial convertido a curvas y sin imagen no hay OCR posible.
 - No reconoce tablas ni columnas múltiples (el texto de dos columnas puede intercalarse).
 - La verificación con IA sólo corrige ortografía evidente de OCR; no valida contenido jurídico.
-- La GUI pide las rutas escritas a mano (todavía no tiene selector de archivos nativo).
+- La interfaz usa OpenGL: en una máquina sin tarjeta gráfica compatible (algunas máquinas
+  virtuales o servidores) la app muestra un aviso; ahí conviene la línea de comandos.
 
 ## Licencia
 

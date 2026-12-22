@@ -9,9 +9,6 @@
 //! Variables de entorno:
 //!   LEXMD_AI_URL / LEXMD_AI_KEY / LEXMD_AI_MODEL  para la verificación con IA.
 
-#[cfg(feature = "gui")]
-mod gui;
-
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use lexmd::config::{OcrMode, Options};
@@ -218,7 +215,7 @@ fn run(cli: Cli) -> Result<()> {
 fn abrir_gui() -> Result<()> {
     #[cfg(feature = "gui")]
     {
-        gui::run().map_err(|e| anyhow!("la interfaz gráfica no pudo iniciarse: {e}"))
+        lexmd::gui::run().map_err(|e| anyhow!("la interfaz gráfica no pudo iniciarse: {e}"))
     }
     #[cfg(not(feature = "gui"))]
     {
