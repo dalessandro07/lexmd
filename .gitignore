@@ -1,0 +1,17 @@
+# Compilación
+/target
+**/*.rs.bk
+
+# Salidas de la herramienta
+markdown/
+*.md.lexmd.json
+
+# Entorno local (claves de la API de IA, etc.)
+.env
+.env.*
+
+# Sistema / editores
+.DS_Store
+.idea/
+.vscode/
+*.swp

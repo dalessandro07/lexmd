@@ -1,0 +1,247 @@
+//! lexmd — conversor de libros jurídicos en PDF a Markdown.
+//!
+//! Uso rápido:
+//!   lexmd convert libro.pdf                    -> ./markdown/libro.md
+//!   lexmd convert ./libros -o ./markdown       -> un .md por PDF
+//!   lexmd inspect libro.pdf                    -> diagnóstico de páginas
+//!   lexmd                                      -> interfaz gráfica
+//!
+//! Variables de entorno:
+//!   LEXMD_AI_URL / LEXMD_AI_KEY / LEXMD_AI_MODEL  para la verificación con IA.
+
+#[cfg(feature = "gui")]
+mod gui;
+
+use anyhow::{anyhow, Result};
+use clap::{Parser, Subcommand};
+use lexmd::config::{OcrMode, Options};
+use lexmd::{ocr, pipeline};
+use std::path::PathBuf;
+use std::time::Instant;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "lexmd",
+    version,
+    about = "Conversor masivo de libros jurídicos PDF a Markdown (texto, OCR y reconstrucción)"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Convierte un PDF o todos los PDF de una carpeta a Markdown
+    Convert {
+        /// Archivo PDF o carpeta con PDFs
+        input: PathBuf,
+        /// Carpeta de salida (por defecto: <carpeta del PDF>/markdown)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// auto | off | force
+        #[arg(long, default_value = "auto")]
+        ocr: String,
+        /// Idioma de Tesseract: spa, spa+eng, ...
+        #[arg(long, default_value = "spa")]
+        lang: String,
+        /// Archivos en paralelo (por defecto: núcleos disponibles)
+        #[arg(short, long)]
+        jobs: Option<usize>,
+        /// Verificación contextual con IA (requiere LEXMD_AI_URL y LEXMD_AI_KEY)
+        #[arg(long)]
+        ai: bool,
+        /// No insertar marcadores <!-- pág. N -->
+        #[arg(long)]
+        no_page_markers: bool,
+        /// Mostrar el detalle de cada archivo
+        #[arg(short, long)]
+        verbose: bool,
+    },
+    /// Diagnóstico: páginas totales, con texto y cuántas pedirían OCR
+    Inspect { input: PathBuf },
+    /// Muestra el texto crudo que extrae cada página (depuración de la reconstrucción)
+    Dump {
+        input: PathBuf,
+        /// Número de página a mostrar (1-based); por defecto, todas
+        #[arg(long)]
+        page: Option<u32>,
+    },
+    /// Abre la interfaz gráfica
+    Gui,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let code = match run(cli) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(cli: Cli) -> Result<()> {
+    match cli.cmd {
+        None => abrir_gui(),
+        Some(Cmd::Gui) => abrir_gui(),
+        Some(Cmd::Convert {
+            input,
+            out,
+            ocr,
+            lang,
+            jobs,
+            ai,
+            no_page_markers,
+            verbose,
+        }) => {
+            let modo = OcrMode::parse(&ocr).ok_or_else(|| {
+                anyhow!("valor inválido para --ocr: {ocr} (usa auto, off o force)")
+            })?;
+            let opts = Options {
+                ocr: modo,
+                lang,
+                jobs: jobs
+                    .map(|j| j.max(1))
+                    .unwrap_or_else(|| Options::default().jobs),
+                ai,
+                page_markers: !no_page_markers,
+                verbose,
+            };
+
+            let out_dir = out.unwrap_or_else(|| default_out_dir(&input));
+            let t0 = Instant::now();
+            let reports = pipeline::convert_input(
+                &input,
+                &out_dir,
+                &opts,
+                Some(&|hecho, total, nombre| {
+                    if verbose {
+                        println!("[{hecho}/{total}] {nombre}");
+                    }
+                }),
+            )?;
+            let segs = t0.elapsed().as_secs_f64();
+            let paginas: usize = reports.iter().map(|r| r.pages).sum();
+            let con_ocr: usize = reports.iter().map(|r| r.ocr_pages).sum();
+            let giradas: usize = reports.iter().map(|r| r.rotated_pages).sum();
+            let chars: usize = reports.iter().map(|r| r.chars).sum();
+            let ia: usize = reports.iter().map(|r| r.ai_lines_fixed).sum();
+
+            println!();
+            println!(
+                "Convertidos: {} archivo(s) -> {}",
+                reports.len(),
+                out_dir.display()
+            );
+            println!(
+                "Páginas: {paginas} | por OCR: {con_ocr} | enderezadas: {giradas} | caracteres: {chars}"
+            );
+            if ia > 0 {
+                println!("Líneas corregidas por IA: {ia}");
+            }
+            println!("Tiempo: {segs:.1} s");
+            for r in &reports {
+                if !r.notes.is_empty() {
+                    println!("  aviso {}: {}", short_name(&r.pdf), r.notes.join("; "));
+                }
+                if verbose {
+                    println!(
+                        "  {} | {} pág | ocr {} | {:.2} s -> {}",
+                        short_name(&r.pdf),
+                        r.pages,
+                        r.ocr_pages,
+                        r.seconds,
+                        r.markdown
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some(Cmd::Dump { input, page }) => {
+            let textos = lexmd::extract::extract_pages(&input)?;
+            for (i, t) in textos.iter().enumerate() {
+                let n = (i + 1) as u32;
+                if let Some(p) = page {
+                    if p != n {
+                        continue;
+                    }
+                }
+                println!("=== página {n} ({} caracteres) ===", t.chars().count());
+                for (j, l) in t.lines().enumerate() {
+                    println!("{j:>3}| {l}");
+                }
+            }
+            Ok(())
+        }
+        Some(Cmd::Inspect { input }) => {
+            let archivos: Vec<PathBuf> = if input.is_dir() {
+                pipeline::list_pdfs(&input)?
+            } else {
+                vec![input.clone()]
+            };
+            if archivos.is_empty() {
+                return Err(anyhow!("no hay archivos PDF en {}", input.display()));
+            }
+            for pdf in archivos {
+                let textos = lexmd::extract::extract_pages(&pdf)?;
+                let con_texto = textos
+                    .iter()
+                    .filter(|t| !lexmd::extract::needs_ocr(t))
+                    .count();
+                let escaneadas = textos.len() - con_texto;
+                let chars: usize = textos.iter().map(|t| lexmd::extract::alnum_count(t)).sum();
+                println!(
+                    "{} | {} pág | con texto: {} | para OCR: {} | caracteres: {}",
+                    short_name(&pdf.display().to_string()),
+                    textos.len(),
+                    con_texto,
+                    escaneadas,
+                    chars
+                );
+            }
+            println!(
+                "tesseract: {}",
+                if ocr::tesseract_available() {
+                    "disponible"
+                } else {
+                    "NO encontrado"
+                }
+            );
+            Ok(())
+        }
+    }
+}
+
+fn abrir_gui() -> Result<()> {
+    #[cfg(feature = "gui")]
+    {
+        gui::run().map_err(|e| anyhow!("la interfaz gráfica no pudo iniciarse: {e}"))
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        Err(anyhow!(
+            "esta compilación no incluye la interfaz gráfica; use `lexmd convert <ruta>`"
+        ))
+    }
+}
+
+fn default_out_dir(input: &std::path::Path) -> PathBuf {
+    if input.is_file() {
+        input
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("markdown")
+    } else {
+        input.join("markdown")
+    }
+}
+
+fn short_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string())
+}

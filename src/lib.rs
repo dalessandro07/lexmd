@@ -1,0 +1,12 @@
+//! lexmd — conversor de libros jurídicos en PDF a Markdown.
+//!
+//! La biblioteca expone el pipeline completo (extracción, OCR, reconstrucción y
+//! verificación opcional con IA) para poder usarlo desde la CLI, la interfaz
+//! gráfica o pruebas de integración.
+
+pub mod ai;
+pub mod config;
+pub mod extract;
+pub mod markdown;
+pub mod ocr;
+pub mod pipeline;

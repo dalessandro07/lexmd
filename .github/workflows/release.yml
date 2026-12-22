@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Compilar ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artefacto: lexmd-windows-x86_64.exe
+            binario: target/release/lexmd.exe
+          - os: ubuntu-latest
+            artefacto: lexmd-linux-x86_64
+            binario: target/release/lexmd
+          - os: macos-latest
+            artefacto: lexmd-macos-arm64
+            binario: target/release/lexmd
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust estable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Caché de cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cabeceras de X11/Wayland (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev \
+            libgl1-mesa-dev libxcursor-dev libxi-dev libxrandr-dev
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Renombrar binario
+        shell: bash
+        run: cp "${{ matrix.binario }}" "${{ matrix.artefacto }}"
+
+      - name: Publicar artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artefacto }}
+          path: ${{ matrix.artefacto }}
+
+      - name: Adjuntar a la release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.artefacto }}
